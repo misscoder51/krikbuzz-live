@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GeminiCoordinator, resetGeminiCoordinator, setGeminiCoordinatorForTests } from '../src/ai/geminiCoordinator';
+import { InMemoryGeminiQuotaStore } from '../src/ai/quotaStore';
 import { resetEnvCache } from '../src/config/env';
 import { runFallbackModeration } from '../src/moderation/fallbackModerator';
 import { runLlmModeration } from '../src/moderation/llmModerator';
@@ -57,11 +59,13 @@ describe('Moderation engine (deterministic fallback + LLM adapter)', () => {
       MODERATION_TIMEOUT_MS: '500'
     };
     resetEnvCache();
+    setGeminiCoordinatorForTests(new GeminiCoordinator({ store: new InMemoryGeminiQuotaStore() }));
   });
 
   afterEach(() => {
     process.env = originalEnv;
     resetEnvCache();
+    resetGeminiCoordinator();
     vi.restoreAllMocks();
   });
 

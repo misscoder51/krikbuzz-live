@@ -1,4 +1,5 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { getGeminiCoordinator } from '../ai/geminiCoordinator';
 import { getEnv } from '../config/env';
 import {
   llmModerationDecisionSchema,
@@ -25,6 +26,23 @@ Allow (allowed: true) ordinary cricket banter, excitement, frustration, friendly
 When allowed is true, set category and reasonCode to null.
 When allowed is false, set category to one of the allowed enum values and reasonCode to a short UPPER_SNAKE_CASE code.`;
 
+const MODERATION_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    allowed: { type: Type.BOOLEAN },
+    category: {
+      type: Type.STRING,
+      nullable: true,
+      enum: [...MODERATION_CATEGORIES]
+    },
+    reasonCode: {
+      type: Type.STRING,
+      nullable: true
+    }
+  },
+  required: ['allowed', 'category', 'reasonCode']
+};
+
 export interface LlmModeratorConfig {
   apiKey?: string;
   model?: string;
@@ -37,106 +55,28 @@ export interface LlmModeratorConfig {
   }) => Promise<string | undefined>;
 }
 
-async function callGeminiSdk(params: {
-  apiKey: string;
-  model: string;
-  systemInstruction: string;
-  contents: string;
-  timeoutMs: number;
-}): Promise<string | undefined> {
-  const ai = new GoogleGenAI({ apiKey: params.apiKey });
-
-  let timeoutHandle: NodeJS.Timeout | undefined;
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timeoutHandle = setTimeout(() => {
-      reject(new Error(`Gemini moderation timed out after ${params.timeoutMs}ms`));
-    }, params.timeoutMs);
-  });
-
-  try {
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: params.model,
-        contents: params.contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          temperature: 0,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              allowed: { type: Type.BOOLEAN },
-              category: {
-                type: Type.STRING,
-                nullable: true,
-                enum: [...MODERATION_CATEGORIES]
-              },
-              reasonCode: {
-                type: Type.STRING,
-                nullable: true
-              }
-            },
-            required: ['allowed', 'category', 'reasonCode']
-          }
-        }
-      }),
-      timeoutPromise
-    ]);
-
-    return response.text;
-  } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-    }
-  }
-}
-
 export async function runLlmModeration(
   text: string,
   overrides: LlmModeratorConfig = {}
 ): Promise<LlmModerationDecision> {
   const env = getEnv();
-  const apiKey = overrides.apiKey ?? env.GEMINI_API_KEY;
   const model = overrides.model ?? env.GEMINI_MODEL;
   const timeoutMs = overrides.timeoutMs ?? env.MODERATION_TIMEOUT_MS;
 
   // Delimit user content strictly as JSON data to mitigate prompt injection.
   const contents = JSON.stringify({ untrusted_user_message: text });
 
-  let rawText: string | undefined;
-  if (overrides.generateContent) {
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    try {
-      rawText = await Promise.race([
-        overrides.generateContent({
-          model,
-          systemInstruction: MODERATION_SYSTEM_INSTRUCTION,
-          contents,
-          timeoutMs
-        }),
-        new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error(`LLM moderation timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-        })
-      ]);
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-    }
-  } else {
-    if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured');
-    }
-    rawText = await callGeminiSdk({
-      apiKey,
-      model,
-      systemInstruction: MODERATION_SYSTEM_INSTRUCTION,
-      contents,
-      timeoutMs
-    });
-  }
+  const rawText = await getGeminiCoordinator().execute({
+    feature: 'moderation',
+    apiKey: overrides.apiKey,
+    model,
+    timeoutMs,
+    systemInstruction: MODERATION_SYSTEM_INSTRUCTION,
+    contents,
+    temperature: 0,
+    responseSchema: MODERATION_RESPONSE_SCHEMA,
+    generateContent: overrides.generateContent
+  });
 
   if (!rawText || typeof rawText !== 'string') {
     throw new Error('Moderation provider returned an empty response');

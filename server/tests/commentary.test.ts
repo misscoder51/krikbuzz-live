@@ -1,5 +1,7 @@
 import WebSocket from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GeminiCoordinator, resetGeminiCoordinator, setGeminiCoordinatorForTests } from '../src/ai/geminiCoordinator';
+import { InMemoryGeminiQuotaStore } from '../src/ai/quotaStore';
 import { generateGeminiCommentary } from '../src/commentary/commentaryGenerator';
 import { getCommentaryHistory, parseCommentaryHistoryQuery } from '../src/commentary/commentaryService';
 import { generateFallbackCommentary } from '../src/commentary/fallbackCommentary';
@@ -40,14 +42,18 @@ describe('Commentary fallback templates, validation, and WS isolation', () => {
       JWT_SECRET: 'test-jwt-secret-that-is-well-over-thirty-two-characters-long',
       GEMINI_API_KEY: '',
       GEMINI_MODEL: 'gemini-3.5-flash-lite',
+      GEMINI_APP_RPM_CAP: '20',
+      COMMENTARY_GEMINI_RPM_CAP: '10',
       COMMENTARY_TIMEOUT_MS: '500'
     };
     resetEnvCache();
+    setGeminiCoordinatorForTests(new GeminiCoordinator({ store: new InMemoryGeminiQuotaStore() }));
   });
 
   afterEach(() => {
     process.env = originalEnv;
     resetEnvCache();
+    resetGeminiCoordinator();
   });
 
   it('generates factually accurate template commentary for all delivery types', () => {

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { GeminiCoordinator, resetGeminiCoordinator, setGeminiCoordinatorForTests } from '../src/ai/geminiCoordinator';
+import { InMemoryGeminiQuotaStore } from '../src/ai/quotaStore';
 import { buildGroundedAnswer } from '../src/ask/answerBuilder';
 import { askMatch } from '../src/ask/askService';
 import { classifyAskIntent } from '../src/ask/intentClassifier';
@@ -84,11 +86,13 @@ describe('Ask the Match (intent classification + grounded deterministic handlers
       ASK_TIMEOUT_MS: '500'
     };
     resetEnvCache();
+    setGeminiCoordinatorForTests(new GeminiCoordinator({ store: new InMemoryGeminiQuotaStore() }));
   });
 
   afterEach(() => {
     process.env = originalEnv;
     resetEnvCache();
+    resetGeminiCoordinator();
   });
 
   it('computes accurate deterministic answers for all 14 supported intents', () => {

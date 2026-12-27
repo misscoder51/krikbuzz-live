@@ -185,3 +185,19 @@ model Commentary {
   @@index([status, claimedAt])
   @@map("commentaries")
 }
+
+model GeminiQuotaUsage {
+  quotaDate           String    @id // YYYY-MM-DD in America/Los_Angeles (Google quota reset timezone)
+  totalRequests       Int       @default(0)
+  moderationRequests  Int       @default(0)
+  askRequests         Int       @default(0)
+  commentaryRequests  Int       @default(0)
+  rateLimit429Count   Int       @default(0)
+  succeededCount      Int       @default(0)
+  budgetRejectedCount Int       @default(0)
+  dailyBlockedUntil   DateTime?
+  cooldownUntil       DateTime?
+  updatedAt           DateTime  @updatedAt
+
+  @@map("gemini_quota_usage")
+}

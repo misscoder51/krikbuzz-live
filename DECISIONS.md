@@ -128,3 +128,17 @@
 ### 3. Single Shared WebSocket Client & Zero Schema Changes
 - **Decision:** Keep one `MatchWebSocketClient` mounted in `HomePage` coordinating all five live sections (`scoreboard`, `commentary`, `predictions`, `leaderboard`, `chat`) with zero database schema changes and no breaking API modifications.
 - **Rationale:** Avoids duplicate sockets, preserves race-free replay and `lastSeq` isolation, and keeps Phase 7 focused purely on integration and product polish.
+
+## Production Gemini Quota Optimization Decisions
+
+### 1. Disable SDK-Level Automatic Retries
+- **Decision:** Configure `@google/genai` with `httpOptions: { retryOptions: { attempts: 1 } }`.
+- **Rationale:** The SDK defaults to `attempts: 5` including HTTP `429`, which multiplied with app-level retries to drive Free-tier spikes (`22/15` RPM, `505/500` RPD).
+
+### 2. PostgreSQL-Backed Daily Quota Accounting (`gemini_quota_usage`)
+- **Decision:** Persist daily counters and cooldown timestamps in PostgreSQL keyed by `America/Los_Angeles` date with `SELECT ... FOR UPDATE`.
+- **Rationale:** Prevents Railway restarts from resetting daily spend and avoids concurrent double-reservation without introducing Redis.
+
+### 3. Selective Notable-Event Commentary
+- **Decision:** Emit instant deterministic `TEMPLATE` commentary for ordinary balls and allow Gemini only for wickets, boundaries (`4`/`6`), end-of-over milestones, and innings transitions within `COMMENTARY_GEMINI_RPM_CAP=2` and `COMMENTARY_GEMINI_DAILY_CAP=100`.
+- **Rationale:** Cuts baseline simulator Gemini calls drastically while preserving 100% ball commentary coverage, `GEMINI`/`TEMPLATE` honesty, and reserved quota headroom for fail-closed moderation and interactive Ask.

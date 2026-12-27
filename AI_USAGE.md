@@ -59,3 +59,10 @@
   - Polished `CommentaryItem.tsx` / `CommentaryFeed.tsx` (`GEMINI` / `TEMPLATE` badges, over/delivery context, retry), `AskMatchPanel.tsx` / `AskQuestionInput.tsx` (all 12 chips, populate-and-submit, double-click guard), `PredictionPanel.tsx` / `Leaderboard.tsx` (scoring summary, retry, `401` handling), and `ChatPanel.tsx` / `ChatInput.tsx` (char counter, retry, `401`/`503` handling).
   - Added `LiveScoreboard.test.tsx`, updated `CommentaryAndAsk.test.tsx` & `App.test.tsx`, and updated documentation.
 - **Real verification:** See Phase 7 final report for actual automated, database, and browser verification results.
+
+## Production Gemini Quota Optimization
+- **Assistance used:** AI coding assistant added:
+  - `GeminiQuotaUsage` Prisma model + incremental migration (`20261227232000_add_gemini_quota_usage`).
+  - Centralized `server/src/ai/` coordinator (`quotaTime.ts`, `errors.ts`, `quotaStore.ts`, `geminiCoordinator.ts`) with SDK retries disabled (`attempts: 1`), global/commentary RPM & daily caps, Pacific midnight resets, shared 429 cooldown/circuit breaker, and `ADMIN`-only `GET /api/metrics/gemini`.
+  - Selective notable-event commentary eligibility (`server/src/commentary/eligibility.ts`) routing ordinary balls directly to deterministic `TEMPLATE` commentary and immediately falling back on quota/429.
+  - Unit & integration tests (`server/tests/geminiQuota.test.ts`).

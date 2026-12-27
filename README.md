@@ -31,7 +31,7 @@ Krikbuzz Live combines a deterministic, continuously running PostgreSQL-backed c
 - **Native WebSocket Realtime Hub (`/ws`):** Post-commit broadcast of `ball` events carrying an authoritative `scoreboard` snapshot (computed once per committed delivery), plus separate `leaderboard`, `chat`, and `commentary` events. Cold-start loading uses `?tail=30&beforeSeq=<lastBallSeq>` derived from the scoreboard snapshot's exact `lastBallSeq` watermark; reconnections replay every missed ball via `?since=<lastSeq>` in ascending batches of `500`.
 - **Over Predictions & Live Leaderboard:** Fans predict the next unstarted over's runs (`0-5`, `6-10`, `11+`). PostgreSQL `UNIQUE` constraint and `SELECT ... FOR UPDATE` row locking prevent duplicates and races against over start. Scoring awards `10` pts (exact), `3` pts (adjacent), or `0` pts idempotently on over completion.
 - **Moderated Realtime Fan Chat:** Authenticated chat limited to **5 messages per 10 seconds per user** (sliding window keyed by `userId`, returning `429` with `Retry-After`). Messages pass through Gemini structured-JSON moderation (`APPROVED` persisted and broadcast); known severe abuse returns `422`. If Gemini is unavailable, chat fails closed (`422` for known severe abuse patterns, `503` otherwise) and never persists or broadcasts unclassified messages.
-- **AI Ball-by-Ball Commentary:** Each committed delivery atomically inserts a `PENDING` `Commentary` row inside the simulator transaction. A background worker (`concurrency=1`, stale-lease recovery, bounded retries) generates concise one-line commentary via Gemini (`GEMINI`) or factually grounded deterministic fallback (`TEMPLATE`) without ever delaying live ball broadcasts.
+- **AI Ball-by-Ball Commentary:** Each committed delivery atomically inserts a `PENDING` `Commentary` row inside the simulator transaction. A background worker (`concurrency=1`, stale-lease recovery, bounded retries) uses instant deterministic **`TEMPLATE`** commentary for ordinary deliveries and routes only notable events (wickets, fours, sixes, end-of-over, innings transitions) through the centralized Gemini quota coordinator (`GEMINI` when allowed, immediate `TEMPLATE` fallback on quota exhaustion or `429`), without ever delaying live ball broadcasts.
 - **Grounded Ask the Match:** `POST /api/matches/:id/ask` uses Gemini strictly to classify questions into 14 allowlisted intents (`SCORE`, `TOP_SCORER`, `CURRENT_BATTER`, `CURRENT_BOWLER`, `TOP_WICKET_TAKER`, `LAST_OVER`, `RUN_RATE`, `TARGET`, `REQUIRED_RUN_RATE`, `PARTNERSHIP`, `FOURS`, `SIXES`, `WICKETS`, `NONE`). Every number and answer is computed deterministically from PostgreSQL; classifier outages return `503`.
 - **Responsive Match Centre UI:** Sticky navigation (`Scoreboard`, `Commentary`, `Predictions`, `Fan Chat`), live WebSocket status badge, authenticated user display, accessible forms/tabs, dark-theme scrollbars, loading/empty/error/retry states, and verified responsive layouts from mobile (`375px`) to wide desktop (`1920px`).
 
@@ -112,6 +112,10 @@ All environment variables are validated at startup in [server/src/config/env.ts]
 | `LLM_PROVIDER` | No | `gemini` | LLM provider identifier (`gemini`) |
 | `GEMINI_API_KEY` | No* | — | Google Gemini API key (server-side only). *Required for live chat moderation, Gemini commentary, and Ask the Match; when unset, commentary uses `TEMPLATE` fallback while chat and Ask return `503` (chat still blocks known severe abuse with `422`). |
 | `GEMINI_MODEL` | No | `gemini-3.5-flash-lite` | Configured Gemini model identifier |
+| `GEMINI_APP_RPM_CAP` | No | `8` | Global application Gemini requests/min safety cap across moderation, Ask, and commentary (`1..1000`) |
+| `GEMINI_APP_DAILY_CAP` | No | `300` | Global persistent daily Gemini cap in `America/Los_Angeles` quota days (`1..100000`) |
+| `COMMENTARY_GEMINI_RPM_CAP` | No | `2` | Max commentary Gemini requests/min (`0..1000`, never exceeds global cap) |
+| `COMMENTARY_GEMINI_DAILY_CAP` | No | `100` | Max commentary Gemini requests/day (`0..100000`, reserves headroom for moderation & Ask) |
 | `MODERATION_TIMEOUT_MS` | No | `5000` | Timeout in ms for chat moderation requests (`500..30000`) |
 | `COMMENTARY_TIMEOUT_MS` | No | `6000` | Timeout in ms for commentary generation requests (`500..30000`) |
 | `COMMENTARY_POLL_INTERVAL_MS` | No | `2500` | Background commentary worker polling interval in ms (`250..30000`) |
@@ -126,6 +130,7 @@ All environment variables are validated at startup in [server/src/config/env.ts]
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | Public | Health check returning `{ "status": "ok" }` |
+| `GET` | `/api/metrics/gemini` | `ADMIN` | Non-sensitive Gemini quota/cooldown/commentary observability counters |
 | `POST` | `/api/auth/signup` | Public | Register a new `FAN` account (`201`) |
 | `POST` | `/api/auth/login` | Public | Authenticate and receive JWT (`200`) |
 | `GET` | `/api/matches` | Public | List matches with derived scoreboard and `lastBallSeq` watermark |

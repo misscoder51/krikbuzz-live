@@ -1,4 +1,5 @@
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import { getGeminiCoordinator } from '../ai/geminiCoordinator';
 import { getEnv } from '../config/env';
 import { llmCommentarySchema, type CommentaryBallFacts } from './types';
 
@@ -13,6 +14,14 @@ STRICT GROUNDING RULES:
 - Do NOT use emojis, markdown, or multiple paragraphs.
 - Keep the line concise (ideally under 140 characters).`;
 
+const COMMENTARY_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    commentary: { type: Type.STRING }
+  },
+  required: ['commentary']
+};
+
 export interface CommentaryGeneratorConfig {
   apiKey?: string;
   model?: string;
@@ -25,96 +34,26 @@ export interface CommentaryGeneratorConfig {
   }) => Promise<string | undefined>;
 }
 
-async function callGeminiCommentary(params: {
-  apiKey: string;
-  model: string;
-  systemInstruction: string;
-  contents: string;
-  timeoutMs: number;
-}): Promise<string | undefined> {
-  const ai = new GoogleGenAI({ apiKey: params.apiKey });
-
-  let timeoutHandle: NodeJS.Timeout | undefined;
-  const timeoutPromise = new Promise<never>((_resolve, reject) => {
-    timeoutHandle = setTimeout(() => {
-      reject(new Error(`Gemini commentary timed out after ${params.timeoutMs}ms`));
-    }, params.timeoutMs);
-  });
-
-  try {
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model: params.model,
-        contents: params.contents,
-        config: {
-          systemInstruction: params.systemInstruction,
-          temperature: 0.4,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              commentary: { type: Type.STRING }
-            },
-            required: ['commentary']
-          }
-        }
-      }),
-      timeoutPromise
-    ]);
-
-    return response.text;
-  } finally {
-    if (timeoutHandle) {
-      clearTimeout(timeoutHandle);
-    }
-  }
-}
-
 export async function generateGeminiCommentary(
   facts: CommentaryBallFacts,
   overrides: CommentaryGeneratorConfig = {}
 ): Promise<string> {
   const env = getEnv();
-  const apiKey = overrides.apiKey ?? env.GEMINI_API_KEY;
   const model = overrides.model ?? env.GEMINI_MODEL;
   const timeoutMs = overrides.timeoutMs ?? env.COMMENTARY_TIMEOUT_MS;
-
   const contents = JSON.stringify({ delivery: facts });
 
-  let rawText: string | undefined;
-  if (overrides.generateContent) {
-    let timeoutHandle: NodeJS.Timeout | undefined;
-    try {
-      rawText = await Promise.race([
-        overrides.generateContent({
-          model,
-          systemInstruction: COMMENTARY_SYSTEM_INSTRUCTION,
-          contents,
-          timeoutMs
-        }),
-        new Promise<never>((_resolve, reject) => {
-          timeoutHandle = setTimeout(() => {
-            reject(new Error(`LLM commentary timed out after ${timeoutMs}ms`));
-          }, timeoutMs);
-        })
-      ]);
-    } finally {
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-    }
-  } else {
-    if (!apiKey) {
-      throw new Error('GEMINI_API_KEY is not configured');
-    }
-    rawText = await callGeminiCommentary({
-      apiKey,
-      model,
-      systemInstruction: COMMENTARY_SYSTEM_INSTRUCTION,
-      contents,
-      timeoutMs
-    });
-  }
+  const rawText = await getGeminiCoordinator().execute({
+    feature: 'commentary',
+    apiKey: overrides.apiKey,
+    model,
+    timeoutMs,
+    systemInstruction: COMMENTARY_SYSTEM_INSTRUCTION,
+    contents,
+    temperature: 0.4,
+    responseSchema: COMMENTARY_RESPONSE_SCHEMA,
+    generateContent: overrides.generateContent
+  });
 
   if (!rawText || typeof rawText !== 'string') {
     throw new Error('Commentary provider returned an empty response');

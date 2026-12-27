@@ -121,6 +121,17 @@ Question -> Zod validation -> Match check (404)
 ```
 LLM never generates SQL, never computes numbers, and never writes final answers.
 
+## Centralized Gemini Quota Coordinator
+
+All outgoing Gemini API calls (`moderation`, `ask`, `commentary`) pass exclusively through `GeminiCoordinator` (`server/src/ai/geminiCoordinator.ts`):
+
+- **No nested SDK retries:** Instantiates `GoogleGenAI` with `httpOptions: { retryOptions: { attempts: 1 } }` so the coordinator owns every HTTP attempt.
+- **Persistent daily quota (`gemini_quota_usage`):** Atomic `SELECT ... FOR UPDATE` transactions keyed by `America/Los_Angeles` quota date (`YYYY-MM-DD`, DST-safe) ensure daily usage and active cooldown/RPD blocks survive Railway restarts.
+- **Shared RPM & priority headroom:** Global sliding 60s window (`GEMINI_APP_RPM_CAP=8`, `GEMINI_APP_DAILY_CAP=300`) with lower-priority commentary caps (`COMMENTARY_GEMINI_RPM_CAP=2`, `COMMENTARY_GEMINI_DAILY_CAP=100`) and reserved interactive RPM slots for `moderation` (highest) and `ask`.
+- **Circuit breaker & error handling:** HTTP `429` (`RATE_LIMIT_RPM`) opens a shared cooldown with exponential backoff + jitter and **never** retries immediately; `RATE_LIMIT_RPD` suspends calls until next Pacific midnight. Only transient `5xx`/network failures retry once for interactive features.
+- **Selective commentary:** Ordinary deliveries immediately get deterministic `TEMPLATE` commentary (`0` Gemini calls). Only wickets, 4s, 6s, end-of-over (`legalBallNumber === 6`), and Innings 2 opening deliveries request Gemini.
+- **Observability:** `GET /api/metrics/gemini` (`ADMIN` only) exposes non-sensitive counters and cooldown status.
+
 ## Match Centre Frontend Architecture (Phase 7)
 
 ```text

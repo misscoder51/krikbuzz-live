@@ -1,4 +1,6 @@
 import { CommentarySource, CommentaryStatus } from '@prisma/client';
+import { classifyGeminiError } from '../ai/errors';
+import { getGeminiCoordinator } from '../ai/geminiCoordinator';
 import { getEnv } from '../config/env';
 import { getPrisma } from '../config/prisma';
 import { AppError } from '../utils/errors';
@@ -6,6 +8,7 @@ import {
   generateGeminiCommentary,
   type CommentaryGeneratorConfig
 } from './commentaryGenerator';
+import { isNotableDeliveryForGemini } from './eligibility';
 import { generateFallbackCommentary } from './fallbackCommentary';
 import type {
   CommentaryBallFacts,
@@ -25,16 +28,17 @@ export function setCommentaryBroadcastListener(
 }
 
 function classifyErrorCode(error: unknown): string {
-  const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  if (msg.includes('timed out') || msg.includes('timeout')) return 'TIMEOUT';
-  if (msg.includes('429') || msg.includes('quota') || msg.includes('rate limit')) return 'RATE_LIMIT';
-  if (msg.includes('not configured') || msg.includes('missing')) return 'MISSING_API_KEY';
-  if (msg.includes('invalid json') || msg.includes('schema-invalid') || msg.includes('empty response')) {
-    return 'INVALID_OUTPUT';
-  }
-  if (msg.includes('403') || msg.includes('permission') || msg.includes('api key')) return 'AUTH_ERROR';
-  return 'PROVIDER_ERROR';
+  return classifyGeminiError(error).category;
 }
+
+const NON_RETRYABLE_COMMENTARY_ERRORS = new Set([
+  'RATE_LIMIT_RPM',
+  'RATE_LIMIT_RPD',
+  'BUDGET_EXHAUSTED',
+  'COOLDOWN_ACTIVE',
+  'AUTH_ERROR',
+  'MISSING_API_KEY'
+]);
 
 export interface ProcessNextOptions {
   generatorConfig?: CommentaryGeneratorConfig;
@@ -119,13 +123,21 @@ export async function processNextCommentaryJob(
 
   const hasInjectedGenerator = Boolean(options.generatorConfig?.generateContent);
   const hasApiKey = Boolean(options.generatorConfig?.apiKey ?? env.GEMINI_API_KEY);
+  const isNotable = isNotableDeliveryForGemini(facts, {
+    innings: candidate.ball.innings,
+    overNumber: candidate.ball.overNumber,
+    deliveryNumber: candidate.ball.deliveryNumber,
+    legalBallNumber: candidate.ball.legalBallNumber
+  });
 
   let finalText: string | null = null;
   let finalStatus: CommentaryStatus = CommentaryStatus.FALLBACK;
   let finalSource: CommentarySource = CommentarySource.TEMPLATE;
   let errorCode: string | null = null;
 
-  if (hasInjectedGenerator || hasApiKey) {
+  // Ordinary deliveries immediately receive deterministic TEMPLATE commentary (0 Gemini calls).
+  // Only notable events (wickets, 4s, 6s, end-of-over, innings transition) request Gemini quota.
+  if (isNotable && (hasInjectedGenerator || hasApiKey)) {
     try {
       finalText = await generateGeminiCommentary(facts, options.generatorConfig);
       finalStatus = CommentaryStatus.GENERATED;
@@ -133,11 +145,11 @@ export async function processNextCommentaryJob(
     } catch (error) {
       errorCode = classifyErrorCode(error);
       console.warn(
-        `[commentary] Job ballSeq=${candidate.ballSeq} attempt ${attemptNumber}/${maxAttempts} failed (${errorCode}).`
+        `[commentary] ballSeq=${candidate.ballSeq} attempt=${attemptNumber}/${maxAttempts} category=${errorCode} -> fallback`
       );
 
-      // Bounded retry for transient errors (do not exceed maxAttempts).
-      if (attemptNumber < maxAttempts && errorCode !== 'AUTH_ERROR' && errorCode !== 'MISSING_API_KEY') {
+      // Quota/429/cooldown/auth errors fall back immediately to TEMPLATE — never retry-storm or stall PENDING.
+      if (attemptNumber < maxAttempts && !NON_RETRYABLE_COMMENTARY_ERRORS.has(errorCode)) {
         await prisma.commentary.updateMany({
           where: { id: candidate.id, status: CommentaryStatus.PROCESSING },
           data: {
@@ -149,7 +161,7 @@ export async function processNextCommentaryJob(
         return { processed: false, requeued: true };
       }
     }
-  } else {
+  } else if (isNotable && !hasApiKey && !hasInjectedGenerator) {
     errorCode = 'MISSING_API_KEY';
   }
 
@@ -158,6 +170,10 @@ export async function processNextCommentaryJob(
     finalStatus = CommentaryStatus.FALLBACK;
     finalSource = CommentarySource.TEMPLATE;
   }
+
+  getGeminiCoordinator().recordCommentarySource(
+    finalSource === CommentarySource.GEMINI ? 'GEMINI' : 'TEMPLATE'
+  );
 
   const completedAt = new Date();
   const updated = await prisma.commentary.updateMany({
