@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: krikbuzz-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: krikbuzz_live
+    ports:
+      # Bind strictly to localhost so the dev database is not exposed externally
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - krikbuzz_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d krikbuzz_live"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  krikbuzz_pgdata:

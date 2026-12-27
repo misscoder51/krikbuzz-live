@@ -1,0 +1,187 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  FAN
+  ADMIN
+}
+
+enum MatchStatus {
+  LIVE
+  PAUSED
+  COMPLETED
+}
+
+enum ExtraType {
+  WIDE
+  NO_BALL
+}
+
+enum WicketType {
+  BOWLED
+  CAUGHT
+  LBW
+  RUN_OUT
+}
+
+enum PredictionBucket {
+  ZERO_TO_FIVE @map("0-5")
+  SIX_TO_TEN   @map("6-10")
+  ELEVEN_PLUS  @map("11+")
+}
+
+enum ChatModerationStatus {
+  APPROVED
+  FALLBACK_APPROVED
+}
+
+enum CommentaryStatus {
+  PENDING
+  PROCESSING
+  GENERATED
+  FALLBACK
+}
+
+enum CommentarySource {
+  GEMINI
+  TEMPLATE
+}
+
+model User {
+  id           String        @id @default(uuid()) @db.Uuid
+  email        String        @unique
+  name         String
+  passwordHash String
+  role         Role          @default(FAN)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+
+  @@map("users")
+}
+
+model Match {
+  id                String        @id
+  title             String
+  teamA             String
+  teamB             String
+  oversPerInnings   Int           @default(5)
+  totalInnings      Int           @default(2)
+  cycleId           Int           @default(1)
+  currentInnings    Int           @default(1)
+  currentOver       Int           @default(1)
+  legalBallsInOver  Int           @default(0)
+  deliveryIndex     Int           @default(0)
+  scriptPosition    Int           @default(0)
+  currentStriker    String
+  currentNonStriker String
+  currentBowler     String
+  status            MatchStatus   @default(LIVE)
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  balls             Ball[]
+  predictions       Prediction[]
+  chatMessages      ChatMessage[]
+  commentaries      Commentary[]
+
+  @@map("matches")
+}
+
+model Ball {
+  id              String      @id @default(uuid()) @db.Uuid
+  // PostgreSQL SERIAL sequence: monotonic, persistent across cycles & restarts, JSON-safe integer.
+  seq             Int         @unique @default(autoincrement())
+  matchId         String
+  match           Match       @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  cycleId         Int
+  innings         Int
+  overNumber      Int
+  deliveryNumber  Int
+  legalBallNumber Int?
+  striker         String
+  nonStriker      String
+  bowler          String
+  batterRuns      Int
+  extraRuns       Int
+  totalRuns       Int
+  extraType       ExtraType?
+  isLegal         Boolean
+  isWicket        Boolean     @default(false)
+  wicketType      WicketType?
+  dismissedBatter String?
+  createdAt       DateTime    @default(now())
+  commentary      Commentary?
+
+  @@index([matchId, seq])
+  @@index([matchId, cycleId, innings, seq])
+  @@map("balls")
+}
+
+model Prediction {
+  id         String           @id @default(uuid()) @db.Uuid
+  matchId    String
+  match      Match            @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  userId     String           @db.Uuid
+  user       User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  cycleId    Int
+  innings    Int
+  overNumber Int
+  bucket     PredictionBucket
+  points     Int              @default(0)
+  actualRuns Int?
+  scoredAt   DateTime?
+  createdAt  DateTime         @default(now())
+  updatedAt  DateTime         @updatedAt
+
+  @@unique([userId, matchId, cycleId, innings, overNumber])
+  @@index([matchId, cycleId, innings, overNumber])
+  @@index([matchId, cycleId, userId])
+  @@index([userId, matchId, cycleId])
+  @@map("predictions")
+}
+
+model ChatMessage {
+  id                 String               @id @default(uuid()) @db.Uuid
+  matchId            String
+  match              Match                @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  userId             String               @db.Uuid
+  user               User                 @relation(fields: [userId], references: [id], onDelete: Restrict)
+  text               String
+  moderationStatus   ChatModerationStatus
+  moderationCategory String?
+  createdAt          DateTime             @default(now())
+
+  @@index([matchId, createdAt])
+  @@index([userId, createdAt])
+  @@map("chat_messages")
+}
+
+model Commentary {
+  id               String            @id @default(uuid()) @db.Uuid
+  ballId           String            @unique @db.Uuid
+  ball             Ball              @relation(fields: [ballId], references: [id], onDelete: Restrict)
+  matchId          String
+  match            Match             @relation(fields: [matchId], references: [id], onDelete: Restrict)
+  ballSeq          Int
+  text             String?
+  status           CommentaryStatus  @default(PENDING)
+  generationSource CommentarySource?
+  attempts         Int               @default(0)
+  lastErrorCode    String?
+  claimedAt        DateTime?
+  generatedAt      DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@index([matchId, ballSeq])
+  @@index([status, createdAt])
+  @@index([status, claimedAt])
+  @@map("commentaries")
+}
